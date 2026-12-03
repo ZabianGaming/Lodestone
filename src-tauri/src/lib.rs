@@ -1,3 +1,4 @@
+pub mod icons;
 pub mod library;
 pub mod magnet;
 pub mod model;
