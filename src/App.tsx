@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { LibraryView } from "./components/LibraryView";
 import { LibraryPicker } from "./components/LibraryPicker";
 import { SettingsPage } from "./components/SettingsPage";
 import { Sidebar } from "./components/Sidebar";
@@ -24,7 +25,7 @@ function App() {
   return (
     <div className="app">
       <Sidebar />
-      <main className="main">{page === "settings" ? <SettingsPage /> : <div className="page" />}</main>
+      <main className="main">{page === "settings" ? <SettingsPage /> : <LibraryView />}</main>
     </div>
   );
 }
