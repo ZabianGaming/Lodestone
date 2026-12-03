@@ -2,7 +2,11 @@ import { useState } from "react";
 import { sortChildren, type SortMode } from "../lib/sort";
 import type { Entry } from "../lib/types";
 import { useLibrary } from "../state/store";
+import { AddLinksDialog } from "./AddLinksDialog";
 import { Breadcrumb } from "./Breadcrumb";
+import { DetailPanel } from "./DetailPanel";
+import { FolderPlusIcon, PlusIcon } from "./Icons";
+import { NewFolderDialog } from "./NewFolderDialog";
 import { Tile } from "./Tile";
 
 const SORT_KEY = "lodestone.sort";
@@ -25,6 +29,7 @@ export function LibraryView() {
   const select = useLibrary((s) => s.select);
   const setFolder = useLibrary((s) => s.setFolder);
   const [sort, setSort] = useState<SortMode>(readSort);
+  const [dialog, setDialog] = useState<"add" | "folder" | null>(null);
 
   const current = currentFolderId ? entriesById.get(currentFolderId) : undefined;
   const childIds = current?.kind === "folder" ? current.children : (snapshot?.rootChildren ?? []);
@@ -47,6 +52,12 @@ export function LibraryView() {
       <header className="library-header">
         <Breadcrumb />
         <div className="toolbar">
+          <button className="primary" onClick={() => setDialog("add")}>
+            <PlusIcon /> Add links
+          </button>
+          <button onClick={() => setDialog("folder")}>
+            <FolderPlusIcon /> New folder
+          </button>
           <label className="inline muted">
             Sort
             <select value={sort} onChange={(e) => changeSort(e.target.value as SortMode)} style={{ width: 140 }}>
@@ -58,23 +69,29 @@ export function LibraryView() {
         </div>
       </header>
 
-      <div className="grid-scroll" onClick={(e) => e.target === e.currentTarget && select(null)}>
-        {children.length === 0 ? (
-          <p className="muted empty">Nothing here yet — add a link or create a folder.</p>
-        ) : (
-          <div className="grid" onClick={(e) => e.target === e.currentTarget && select(null)}>
-            {children.map((entry) => (
-              <Tile
-                key={entry.id}
-                entry={entry}
-                selected={entry.id === selectedId}
-                onSelect={() => select(entry.id)}
-                onOpen={() => (entry.kind === "folder" ? setFolder(entry.id) : select(entry.id))}
-              />
-            ))}
-          </div>
-        )}
+      <div className="library-body">
+        <div className="grid-scroll" onClick={(e) => e.target === e.currentTarget && select(null)}>
+          {children.length === 0 ? (
+            <p className="muted empty">Nothing here yet — add a link or create a folder.</p>
+          ) : (
+            <div className="grid" onClick={(e) => e.target === e.currentTarget && select(null)}>
+              {children.map((entry) => (
+                <Tile
+                  key={entry.id}
+                  entry={entry}
+                  selected={entry.id === selectedId}
+                  onSelect={() => select(entry.id)}
+                  onOpen={() => (entry.kind === "folder" ? setFolder(entry.id) : select(entry.id))}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+        <DetailPanel />
       </div>
+
+      {dialog === "add" && <AddLinksDialog parentId={currentFolderId} onClose={() => setDialog(null)} />}
+      {dialog === "folder" && <NewFolderDialog parentId={currentFolderId} onClose={() => setDialog(null)} />}
     </div>
   );
 }
