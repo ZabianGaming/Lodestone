@@ -21,3 +21,6 @@ Thumbs.db
 .claude/settings.local.json
 dist-ssr/
 .superpowers/
+
+# Built app
+/Lodestone.exe
