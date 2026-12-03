@@ -1,4 +1,6 @@
-mod magnet;
+pub mod library;
+pub mod magnet;
+pub mod model;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
