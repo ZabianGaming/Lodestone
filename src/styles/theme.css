@@ -1,0 +1,281 @@
+:root {
+  --bg: #f4f5f9;
+  --surface: #ffffff;
+  --surface-2: #eceef5;
+  --surface-hover: #e4e7f1;
+  --border: #dcdfea;
+  --text: #1b2033;
+  --muted: #5d6478;
+  --accent: #6a58cc;
+  --accent-text: #ffffff;
+  --accent-soft: rgba(106, 88, 204, 0.12);
+  --danger: #c0392b;
+  --danger-soft: rgba(192, 57, 43, 0.1);
+  --shadow: 0 8px 28px rgba(20, 24, 40, 0.18);
+  --radius: 8px;
+  --control-h: 34px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11152a;
+    --surface: #181d33;
+    --surface-2: #20263f;
+    --surface-hover: #283050;
+    --border: #2d3453;
+    --text: #e5e8f2;
+    --muted: #9aa2bb;
+    --accent: #9a8bf0;
+    --accent-text: #11152a;
+    --accent-soft: rgba(154, 139, 240, 0.16);
+    --danger: #f07a6c;
+    --danger-soft: rgba(240, 122, 108, 0.12);
+    --shadow: 0 10px 32px rgba(0, 0, 0, 0.5);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #11152a;
+  --surface: #181d33;
+  --surface-2: #20263f;
+  --surface-hover: #283050;
+  --border: #2d3453;
+  --text: #e5e8f2;
+  --muted: #9aa2bb;
+  --accent: #9a8bf0;
+  --accent-text: #11152a;
+  --accent-soft: rgba(154, 139, 240, 0.16);
+  --danger: #f07a6c;
+  --danger-soft: rgba(240, 122, 108, 0.12);
+  --shadow: 0 10px 32px rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+select,
+input[type="text"],
+input[type="url"] {
+  min-height: var(--control-h);
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+button.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--accent);
+}
+
+button.danger {
+  color: var(--danger);
+}
+
+button.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+button.icon-btn {
+  width: var(--control-h);
+  padding: 0;
+}
+
+input[type="text"],
+input[type="url"],
+select,
+textarea {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+textarea {
+  resize: vertical;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.error-text {
+  color: var(--danger);
+}
+
+.app {
+  display: flex;
+  height: 100%;
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page {
+  padding: 20px 24px;
+  overflow: auto;
+}
+
+.page h1 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 16px;
+}
+
+/* Sidebar */
+.sidebar {
+  width: 200px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 8px;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.sidebar.collapsed {
+  width: 52px;
+}
+
+.sidebar .nav-item {
+  justify-content: flex-start;
+  width: 100%;
+  border-color: transparent;
+  background: transparent;
+  padding: 0 10px;
+}
+
+.sidebar .nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar .collapse-btn {
+  align-self: flex-end;
+  border-color: transparent;
+  background: transparent;
+  margin-bottom: 6px;
+}
+
+.sidebar.collapsed .collapse-btn {
+  align-self: center;
+}
+
+svg.icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+/* Settings */
+.settings-row {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 4px 16px;
+  align-items: start;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  max-width: 760px;
+}
+
+.settings-row .label {
+  font-weight: 600;
+  padding-top: 6px;
+}
+
+.settings-row .desc {
+  grid-column: 2;
+  font-size: 13px;
+}
+
+.inline {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.path {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  word-break: break-all;
+}
+
+/* Picker */
+.picker {
+  margin: auto;
+  max-width: 440px;
+  padding: 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.picker h1 {
+  margin-top: 0;
+}
+
+.picker .error-text {
+  margin-bottom: 12px;
+}
