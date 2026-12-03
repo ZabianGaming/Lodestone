@@ -1,7 +1,9 @@
 //! On-disk library: `library.json` + one JSON file per entry under `entries/`.
 //!
 //! Child order lives only in the parent (folder `children` or manifest
-//! `rootChildren`); the parent index is rebuilt every time the library opens.
+//! `rootChildren`). Those stored lists are never "repaired" on disk: ids whose
+//! files haven't synced yet are kept, and the resolved tree shown to the user
+//! is rebuilt in memory after every change.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -31,14 +33,23 @@ pub enum LibraryError {
     InvalidMove,
     #[error("library folder is unavailable: {}", .0.display())]
     Unavailable(PathBuf),
+    #[error("{0} item(s) couldn't be removed because their files are in use; they were kept in the library")]
+    PartialDelete(usize),
 }
 
 pub struct Library {
     root: PathBuf,
+    /// Root order exactly as stored on disk (may contain ids whose files haven't synced yet).
     manifest: Manifest,
+    /// Entries as stored on disk; folder `children` are raw too.
     entries: HashMap<Uuid, Entry>,
-    /// Entry id -> parent folder id (`None` = library root).
+    /// Extra files carrying an entry's id (sync conflict copies, misnamed files).
+    extra_files: HashMap<Uuid, Vec<PathBuf>>,
+    /// Resolved tree: entry id -> parent folder id (`None` = library root).
     parents: HashMap<Uuid, Option<Uuid>>,
+    /// Resolved children per container (`None` = root), dangling ids removed,
+    /// orphans attached to the root. Never written to disk.
+    view: HashMap<Option<Uuid>, Vec<Uuid>>,
     /// Info hash -> link id.
     hashes: HashMap<String, Uuid>,
 }
@@ -68,42 +79,52 @@ impl Library {
             m
         };
 
-        let mut entries = HashMap::new();
         let mut files: Vec<_> = fs::read_dir(root.join("entries"))?.collect::<Result<_, _>>()?;
         files.sort_by_key(|f| f.file_name());
+        let mut parsed = Vec::new();
         for file in files {
             let name = file.file_name().to_string_lossy().into_owned();
             if !name.ends_with(".json") {
                 continue; // leftover .tmp files and anything else
             }
-            let parsed = fs::read_to_string(file.path())
+            let result = fs::read_to_string(file.path())
                 .map_err(|e| e.to_string())
                 .and_then(|s| serde_json::from_str::<Entry>(&s).map_err(|e| e.to_string()));
-            match parsed {
-                Ok(entry) if entries.contains_key(&entry.id()) => issues.push(LoadIssue {
-                    file: name,
-                    message: format!("duplicate of entry {}", entry.id()),
-                }),
-                Ok(entry) => {
-                    entries.insert(entry.id(), entry);
-                }
+            match result {
+                Ok(entry) => parsed.push((name, file.path(), entry)),
                 Err(message) => issues.push(LoadIssue { file: name, message }),
             }
+        }
+
+        // The file named `<id>.json` is the real one; anything else with the
+        // same id (cloud "conflicted copy" files etc.) is reported, never loaded over it.
+        let mut entries = HashMap::new();
+        let mut extra_files: HashMap<Uuid, Vec<PathBuf>> = HashMap::new();
+        let (canonical, others): (Vec<_>, Vec<_>) =
+            parsed.into_iter().partition(|(name, _, e)| *name == format!("{}.json", e.id()));
+        for (_, _, entry) in canonical {
+            entries.insert(entry.id(), entry);
+        }
+        for (name, path, entry) in others {
+            let id = entry.id();
+            if entries.contains_key(&id) {
+                issues.push(LoadIssue { file: name, message: format!("conflicting copy of entry {id}; the original was kept") });
+            } else {
+                entries.insert(id, entry);
+            }
+            extra_files.entry(id).or_default().push(path);
         }
 
         let mut lib = Library {
             root: root.to_path_buf(),
             manifest,
             entries,
+            extra_files,
             parents: HashMap::new(),
+            view: HashMap::new(),
             hashes: HashMap::new(),
         };
-        lib.rebuild_tree();
-        for e in lib.entries.values() {
-            if let Entry::Link(l) = e {
-                lib.hashes.entry(l.info_hash.clone()).or_insert(l.id);
-            }
-        }
+        lib.rebuild();
         Ok((lib, issues))
     }
 
@@ -112,10 +133,19 @@ impl Library {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            root_children: self.manifest.root_children.clone(),
-            entries: self.entries.values().cloned().collect(),
-        }
+        let entries = self
+            .entries
+            .values()
+            .map(|e| match e {
+                Entry::Folder(f) => {
+                    let mut f = f.clone();
+                    f.children = self.view.get(&Some(f.id)).cloned().unwrap_or_default();
+                    Entry::Folder(f)
+                }
+                other => other.clone(),
+            })
+            .collect();
+        Snapshot { root_children: self.view.get(&None).cloned().unwrap_or_default(), entries }
     }
 
     pub fn add_links_from_text(&mut self, parent: Option<Uuid>, text: &str) -> Result<AddLinksResult, LibraryError> {
@@ -153,13 +183,13 @@ impl Library {
             self.write_entry(&Entry::Link(link.clone()))?;
             self.hashes.insert(link.info_hash.clone(), link.id);
             self.entries.insert(link.id, Entry::Link(link.clone()));
-            self.parents.insert(link.id, parent);
-            self.children_mut(parent).push(link.id);
+            self.raw_children_mut(parent).push(link.id);
             result.added.push(link);
         }
         if !result.added.is_empty() {
             self.save_container(parent)?;
         }
+        self.rebuild();
         Ok(result)
     }
 
@@ -178,9 +208,9 @@ impl Library {
         };
         self.write_entry(&Entry::Folder(folder.clone()))?;
         self.entries.insert(folder.id, Entry::Folder(folder.clone()));
-        self.parents.insert(folder.id, parent);
-        self.children_mut(parent).push(folder.id);
+        self.raw_children_mut(parent).push(folder.id);
         self.save_container(parent)?;
+        self.rebuild();
         Ok(folder)
     }
 
@@ -232,6 +262,7 @@ impl Library {
         Ok(entry)
     }
 
+    /// `index` is a position in the destination as the user sees it (the snapshot order).
     pub fn move_entry(&mut self, id: Uuid, new_parent: Option<Uuid>, index: usize) -> Result<(), LibraryError> {
         let old_parent = *self.parents.get(&id).ok_or(LibraryError::NotFound(id))?;
         self.require_container(new_parent)?;
@@ -240,55 +271,74 @@ impl Library {
                 return Err(LibraryError::InvalidMove);
             }
         }
-        self.children_mut(old_parent).retain(|c| *c != id);
-        let siblings = self.children_mut(new_parent);
-        let at = index.min(siblings.len());
-        siblings.insert(at, id);
-        self.parents.insert(id, new_parent);
+        let visible: Vec<Uuid> = self.view.get(&new_parent).cloned().unwrap_or_default().into_iter().filter(|c| *c != id).collect();
+        self.raw_children_mut(old_parent).retain(|c| *c != id);
+        let raw = self.raw_children_mut(new_parent);
+        raw.retain(|c| *c != id);
+        let at = visible
+            .get(index)
+            .and_then(|target| raw.iter().position(|c| c == target))
+            .unwrap_or(raw.len());
+        raw.insert(at, id);
         self.save_container(old_parent)?;
         if new_parent != old_parent {
             self.save_container(new_parent)?;
         }
+        self.rebuild();
         Ok(())
     }
 
+    /// Deletes an entry and everything inside it. Files that can't be removed
+    /// (e.g. held open by a sync client) keep their entries in the library, and
+    /// the call reports how many were kept.
     pub fn delete_entry(&mut self, id: Uuid) -> Result<Vec<Uuid>, LibraryError> {
         let parent = *self.parents.get(&id).ok_or(LibraryError::NotFound(id))?;
         let mut doomed = Vec::new();
         let mut stack = vec![id];
         while let Some(cur) = stack.pop() {
             doomed.push(cur);
-            if let Some(Entry::Folder(f)) = self.entries.get(&cur) {
-                stack.extend(f.children.iter().copied());
-            }
+            stack.extend(self.view.get(&Some(cur)).into_iter().flatten().copied());
         }
-        self.children_mut(parent).retain(|c| *c != id);
-        self.save_container(parent)?;
-        for d in &doomed {
-            if let Some(Entry::Link(l)) = self.entries.remove(d) {
-                self.hashes.remove(&l.info_hash);
+
+        let mut deleted = Vec::new();
+        let mut kept = 0;
+        for d in doomed {
+            if remove_if_exists(&self.entry_path(d)).is_err() {
+                kept += 1;
+                continue;
             }
-            self.parents.remove(d);
-            match fs::remove_file(self.entry_path(*d)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
+            for extra in self.extra_files.remove(&d).unwrap_or_default() {
+                let _ = remove_if_exists(&extra);
             }
+            self.entries.remove(&d);
+            deleted.push(d);
         }
-        Ok(doomed)
+        if deleted.contains(&id) {
+            self.raw_children_mut(parent).retain(|c| *c != id);
+            self.save_container(parent)?;
+        }
+        self.rebuild();
+        if kept > 0 {
+            return Err(LibraryError::PartialDelete(kept));
+        }
+        Ok(deleted)
     }
 
     // ---- internals ----
 
-    /// Rebuild `parents` by walking from the root; drop dangling or repeated
-    /// child ids; attach entries nothing reaches (orphans) to the root.
-    fn rebuild_tree(&mut self) {
+    /// Resolve the tree from the raw (on-disk) lists: walk from the root,
+    /// skip dangling or repeated ids, and attach unreached entries to the root.
+    /// Only `parents`, `view` and `hashes` change; nothing is written.
+    fn rebuild(&mut self) {
+        self.parents.clear();
+        self.view.clear();
         let mut visited: HashSet<Uuid> = HashSet::new();
-        let root = std::mem::take(&mut self.manifest.root_children);
+        let mut root_view = Vec::new();
         let mut queue: VecDeque<Uuid> = VecDeque::new();
-        for id in root {
+        for &id in &self.manifest.root_children {
             if self.entries.contains_key(&id) && visited.insert(id) {
                 self.parents.insert(id, None);
-                self.manifest.root_children.push(id);
+                root_view.push(id);
                 queue.push_back(id);
             }
         }
@@ -312,9 +362,24 @@ impl Library {
             let id = unreached[0].id();
             visited.insert(id);
             self.parents.insert(id, None);
-            self.manifest.root_children.push(id);
+            root_view.push(id);
             queue.push_back(id);
             self.walk(&mut queue, &mut visited);
+        }
+        self.view.insert(None, root_view);
+
+        self.hashes.clear();
+        let mut links: Vec<&Link> = self
+            .entries
+            .values()
+            .filter_map(|e| match e {
+                Entry::Link(l) => Some(l),
+                _ => None,
+            })
+            .collect();
+        links.sort_by_key(|l| (l.added_at, l.id));
+        for l in links {
+            self.hashes.entry(l.info_hash.clone()).or_insert(l.id);
         }
     }
 
@@ -324,17 +389,15 @@ impl Library {
                 Some(Entry::Folder(f)) => f.children.clone(),
                 _ => continue,
             };
-            let mut kept = Vec::with_capacity(children.len());
+            let mut resolved = Vec::with_capacity(children.len());
             for c in children {
                 if self.entries.contains_key(&c) && visited.insert(c) {
                     self.parents.insert(c, Some(id));
-                    kept.push(c);
+                    resolved.push(c);
                     queue.push_back(c);
                 }
             }
-            if let Some(Entry::Folder(f)) = self.entries.get_mut(&id) {
-                f.children = kept;
-            }
+            self.view.insert(Some(id), resolved);
         }
     }
 
@@ -360,7 +423,8 @@ impl Library {
         }
     }
 
-    fn children_mut(&mut self, parent: Option<Uuid>) -> &mut Vec<Uuid> {
+    /// The stored child list of a container, including ids not (yet) present.
+    fn raw_children_mut(&mut self, parent: Option<Uuid>) -> &mut Vec<Uuid> {
         match parent {
             None => &mut self.manifest.root_children,
             Some(p) => match self.entries.get_mut(&p) {
@@ -389,6 +453,13 @@ impl Library {
 
     fn write_entry(&self, entry: &Entry) -> Result<(), LibraryError> {
         write_json_atomic(&self.entry_path(entry.id()), entry)
+    }
+}
+
+fn remove_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -604,5 +675,84 @@ mod tests {
             _ => panic!(),
         }
         assert!(matches!(lib.update_entry(Uuid::new_v4(), EntryPatch::default()), Err(LibraryError::NotFound(_))));
+    }
+
+    #[test]
+    fn missing_folder_file_is_not_flattened() {
+        let d = tempfile::tempdir().unwrap();
+        let (f, l) = {
+            let mut lib = open(d.path());
+            let f = lib.create_folder(None, "F").unwrap().id;
+            let l = lib.add_links_from_text(Some(f), A).unwrap().added[0].id;
+            (f, l)
+        };
+        let fpath = d.path().join("entries").join(format!("{f}.json"));
+        let saved = fs::read(&fpath).unwrap();
+        fs::remove_file(&fpath).unwrap();
+
+        // Folder file not synced yet: its child shows at the root meanwhile.
+        let b = {
+            let mut lib = open(d.path());
+            let snap = lib.snapshot();
+            assert_eq!(snap.root_children, vec![l]);
+            lib.add_links_from_text(None, B).unwrap().added[0].id
+        };
+
+        // Folder file arrives: structure is intact.
+        fs::write(&fpath, saved).unwrap();
+        let snap = open(d.path()).snapshot();
+        assert_eq!(snap.root_children, vec![f, b]);
+        match snap.entries.iter().find(|e| e.id() == f).unwrap() {
+            Entry::Folder(fd) => assert_eq!(fd.children, vec![l]),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn canonical_file_beats_conflict_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let id = {
+            let mut lib = open(d.path());
+            lib.add_links_from_text(None, A).unwrap().added[0].id
+        };
+        let canonical = d.path().join("entries").join(format!("{id}.json"));
+        let stale = fs::read_to_string(&canonical).unwrap().replace("Ubuntu 24.04", "Stale");
+        for name in [format!("{id} (Dropbox conflicted copy).json"), format!("{id}(1).json"), format!("{id}-PC.json")] {
+            fs::write(d.path().join("entries").join(name), &stale).unwrap();
+        }
+        let (mut lib, issues) = Library::open(d.path()).unwrap();
+        match &lib.snapshot().entries[0] {
+            Entry::Link(l) => assert_eq!(l.title, "Ubuntu 24.04"),
+            _ => panic!(),
+        }
+        assert_eq!(issues.len(), 3, "{issues:?}");
+        lib.delete_entry(id).unwrap();
+        assert_eq!(fs::read_dir(d.path().join("entries")).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_file_delete_keeps_state_consistent() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let mut lib = open(d.path());
+        let f = lib.create_folder(None, "F").unwrap().id;
+        let a = lib.add_links_from_text(Some(f), A).unwrap().added[0].id;
+        lib.add_links_from_text(Some(f), B).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(d.path().join("entries").join(format!("{a}.json")))
+            .unwrap();
+
+        assert!(matches!(lib.delete_entry(f), Err(LibraryError::PartialDelete(1))));
+        let snap = lib.snapshot();
+        assert_eq!(snap.root_children, vec![a]);
+        assert_eq!(snap.entries.len(), 1);
+
+        drop(lock);
+        let reopened = open(d.path()).snapshot();
+        assert_eq!(reopened.root_children, vec![a]);
+        assert_eq!(reopened.entries.len(), 1);
     }
 }

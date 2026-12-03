@@ -61,7 +61,7 @@ pub fn set_theme(state: State<AppState>, theme: Theme) -> CmdResult<()> {
     save_settings(&state.config_dir, &s).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_library(app: AppHandle, state: State<AppState>, path: String) -> CmdResult<OpenResult> {
     let result = open_at(&app, &state, Path::new(&path))?;
     let mut s = load_settings(&state.config_dir);
@@ -71,7 +71,7 @@ pub fn open_library(app: AppHandle, state: State<AppState>, path: String) -> Cmd
 }
 
 /// `Ok(None)` when no library has been chosen yet; `Err` when the saved one can't be opened.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reopen_last_library(app: AppHandle, state: State<AppState>) -> CmdResult<Option<OpenResult>> {
     match load_settings(&state.config_dir).library_path {
         None => Ok(None),
@@ -84,7 +84,7 @@ pub fn get_snapshot(state: State<AppState>) -> CmdResult<Snapshot> {
     with_library(&state, |lib| Ok(lib.snapshot()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_links(state: State<AppState>, parent_id: Option<Uuid>, text: String) -> CmdResult<AddLinksResult> {
     with_library(&state, |lib| lib.add_links_from_text(parent_id, &text).map_err(|e| e.to_string()))
 }
@@ -109,12 +109,12 @@ pub fn delete_entry(state: State<AppState>, id: Uuid) -> CmdResult<Vec<Uuid>> {
     with_library(&state, |lib| lib.delete_entry(id).map_err(|e| e.to_string()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_icon_from_file(state: State<AppState>, id: Uuid, source_path: String) -> CmdResult<Entry> {
-    with_library(&state, |lib| {
-        let name = import_icon(lib.root(), Path::new(&source_path)).map_err(|e| e.to_string())?;
-        lib.set_icon(id, Some(name)).map_err(|e| e.to_string())
-    })
+    // Decode/resize without holding the library lock; it can take a while for big photos.
+    let root = with_library(&state, |lib| Ok(lib.root().to_path_buf()))?;
+    let name = import_icon(&root, Path::new(&source_path)).map_err(|e| e.to_string())?;
+    with_library(&state, |lib| lib.set_icon(id, Some(name)).map_err(|e| e.to_string()))
 }
 
 #[tauri::command]

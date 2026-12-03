@@ -88,10 +88,12 @@ export function DetailPanel() {
     setError(undefined);
     try {
       await fn();
-      await useLibrary.getState().refresh();
     } catch (e) {
       setError(String(e));
       throw e;
+    } finally {
+      // Refresh even after an error: a partly failed delete still changed the library.
+      await useLibrary.getState().refresh().catch(() => {});
     }
   };
 
